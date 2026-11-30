@@ -107,10 +107,13 @@ nav.tabs button[aria-selected="true"] { background: var(--sun); color: #2a2100; 
 .fc-main .word, .fc-main .vi { margin: 0; }
 .pic { flex: none; width: clamp(104px, 30vw, 200px); height: clamp(104px, 30vw, 200px); object-fit: contain; filter: drop-shadow(2px 3px 0 rgba(0,0,0,.12)); }
 .pic.as-emoji { font-size: clamp(4.4rem, 22vw, 9rem); line-height: 1; width: auto; height: auto; }
-.pic-back { width: clamp(84px, 24vw, 128px); height: clamp(84px, 24vw, 128px); }
-.pic-back.as-emoji { font-size: clamp(3.6rem, 16vw, 5.5rem); width: auto; height: auto; }
-.back .fc-main { align-items: center; }
-.back .fc-text { gap: 4px; }
+/* mặt sau: ảnh to nổi bên phải, chữ chảy quanh ảnh rồi tràn xuống dưới ảnh, nên ảnh to không đẩy giải thích xuống */
+.back-body { display: flow-root; }
+.back-body > :not(.pic-back) { margin: 0 0 8px; }
+.back-body > :last-child:not(.pic-back) { margin-bottom: 0; }
+.back-body .note { display: flow-root; }
+.pic-back { float: right; margin: 0 0 8px 14px; width: clamp(120px, 34vw, 200px); height: clamp(120px, 34vw, 200px); }
+.pic-back.as-emoji { font-size: clamp(5rem, 24vw, 9rem); width: auto; height: auto; }
 .back .vi { margin-top: 0; }
 .back .ph-credit { margin-top: auto; }
 .pic-rv { width: 96px; height: 96px; }
@@ -11645,9 +11648,9 @@ function renderCard() {
       </div>
       <div class="face back">
         <div class="meta"><span>${esc(w.w)} · ${POS_VI[w.pos] || esc(w.pos)}</span><button class="speak" data-speak="${esc(w.ex || w.w)}">🔊 ${w.ex ? "Nghe câu" : "Nghe"}</button></div>
-        <div class="fc-main"><div class="fc-text"><div class="vi">${esc(w.vi)}</div>${w.forms ? `<p class="forms">Quá khứ: <b>${esc(w.forms.split(",").map(x => x.trim()).join(" · "))}</b></p>` : ""}</div>${picHtml(w, "pic pic-back")}</div>
+        <div class="back-body">${picHtml(w, "pic pic-back")}<div class="vi">${esc(w.vi)}</div>${w.forms ? `<p class="forms">Quá khứ: <b>${esc(w.forms.split(",").map(x => x.trim()).join(" · "))}</b></p>` : ""}
         ${w.ex ? `<p class="ex">${highlight(w.ex, w.w)}</p>` : ""}
-        ${noteHtml(w)}
+        ${noteHtml(w)}</div>
       </div>
     </div></div>
     ${lastKnown ? `<div class="notice"><span>Đã đánh dấu “${esc(lastKnown.w.w)}” là từ đã biết, sẽ không hỏi lại nữa.</span><button class="btn" id="undo-known">Hoàn tác</button></div>` : ""}
