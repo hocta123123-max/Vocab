@@ -225,6 +225,7 @@ img.pic-sm.photo, img.pic-xs.photo { object-fit: cover; border-radius: 6px; filt
 .mlist { display: grid; gap: 0; }
 .mrow { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 10px; align-items: center; border-bottom: 1px solid var(--line); padding: 7px 0; font-size: 0.92rem; }
 .mrow > span { min-width: 0; overflow-wrap: anywhere; }
+#syncDot { display: block; font-size: .75rem; opacity: .85; }
 .modal { position: fixed; inset: 0; background: rgba(20, 14, 8, .45); display: grid; place-items: center; padding: 16px; z-index: 50; }
 .modal .panel { width: min(520px, 100%); max-height: calc(100vh - 32px); overflow: auto; }
 .rp-types { display: grid; gap: 6px; }
@@ -292,7 +293,7 @@ ul.review li b { min-width: 0; }
       <h1>Sổ từ <span>hằng ngày</span></h1>
       <p class="sub">Gọi tên mọi thứ quanh bạn bằng tiếng Anh, rồi đủ vốn từ để đọc truyện.</p>
     </div></div>
-    <div class="streak"><b id="dueCount">0</b>từ cần ôn hôm nay</div>
+    <div class="streak"><b id="dueCount">0</b>từ cần ôn hôm nay<span id="syncDot" hidden></span></div>
   </header>
 
   <nav class="tabs" role="tablist">
@@ -12886,7 +12887,8 @@ const POS_VI = { n: "danh từ", v: "động từ", adj: "tính từ", adv: "tr�
 /* ---------- lưu trữ trong trình duyệt ---------- */
 const store = {
   get(k, d) { try { const v = localStorage.getItem("sotu:" + k); return v ? JSON.parse(v) : d; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem("sotu:" + k, JSON.stringify(v)); } catch {} },
+  set(k, v) { try { localStorage.setItem("sotu:" + k, JSON.stringify(v)); } catch {} if (k === "progress" || k === "mine" || k === "picks") this.changed(); },
+  changed() {}, // phần tự đồng bộ gắn vào đây
 };
 let progress = store.get("progress", {});   // { "kettle": { box, due } }
 let mine = store.get("mine", []);           // từ người dùng thêm
@@ -13906,26 +13908,34 @@ async function syncEncode() {
     by.get(id).push(k);
   });
   const data = { v: 1, p: [...by].map(([id, ks]) => [...id.split(",").map(Number), ks.join("\n")]), m: mine, k: picks, t: topic, g: group };
-  let bytes = new TextEncoder().encode(JSON.stringify(data)), kind = "0";
+  return packCode(JSON.stringify(data));
+}
+async function packCode(json) {
+  let bytes = new TextEncoder().encode(json), kind = "0";
   if (typeof CompressionStream === "function") { bytes = await pipeBytes(bytes, new CompressionStream("deflate")); kind = "1"; }
   let bin = ""; bytes.forEach(b => { bin += String.fromCharCode(b); });
   return kind + btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
-async function syncDecode(text) {
-  let code = String(text).replace(/\s+/g, "");
-  const at = code.indexOf("sync="); if (at >= 0) code = code.slice(at + 5);
+async function unpackCode(code) {
   if (!/^[01][\w-]+$/.test(code)) throw new Error("bad");
   if (code[0] === "1" && typeof DecompressionStream !== "function") throw new Error("old");
   let bytes = Uint8Array.from(atob(code.slice(1).replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
   if (code[0] === "1") bytes = await pipeBytes(bytes, new DecompressionStream("deflate"));
-  const d = JSON.parse(new TextDecoder().decode(bytes));
+  return new TextDecoder().decode(bytes);
+}
+const cleanStr = (x) => typeof x === "string" ? x.slice(0, 500) : "";
+const cleanMine = (list) => (Array.isArray(list) ? list : []).filter(w => w && cleanStr(w.w) && cleanStr(w.vi)).map(w => ({ w: cleanStr(w.w), vi: cleanStr(w.vi), ipa: cleanStr(w.ipa), uk: cleanStr(w.uk) || undefined, pos: POS_VI[w.pos] ? w.pos : "phr", ex: cleanStr(w.ex) }));
+async function syncDecode(text) {
+  let code = String(text).replace(/\s+/g, "");
+  const at = code.indexOf("sync="); if (at >= 0) code = code.slice(at + 5);
+  const d = JSON.parse(await unpackCode(code));
   if (!d || d.v !== 1 || !Array.isArray(d.p)) throw new Error("bad");
-  const p = {}, str = (x) => typeof x === "string" ? x.slice(0, 500) : "";
+  const p = {}, str = cleanStr;
   d.p.forEach(([box, day, known, keys]) => {
     if (!Number.isInteger(box) || box < 0 || box >= INTERVALS.length || !Number.isInteger(day)) return;
     String(keys).split("\n").forEach(k => { if (k.includes("|")) p[k] = { box, due: dayMs(day), seen: true, ...(known ? { known: true } : {}) }; });
   });
-  const m = (Array.isArray(d.m) ? d.m : []).filter(w => w && str(w.w) && str(w.vi)).map(w => ({ w: str(w.w), vi: str(w.vi), ipa: str(w.ipa), uk: str(w.uk) || undefined, pos: POS_VI[w.pos] ? w.pos : "phr", ex: str(w.ex) }));
+  const m = cleanMine(d.m);
   return { p, m, k: (Array.isArray(d.k) ? d.k : []).filter(x => typeof x === "string"), t: str(d.t), g: str(d.g) };
 }
 function syncModal(html) {
@@ -13956,6 +13966,8 @@ function syncPaste() {
 let syncIn = null; // dữ liệu đọc từ link, chờ người học đồng ý
 const syncErr = (e) => e.message === "old" ? "Trình duyệt này quá cũ để đọc link. Hãy cập nhật trình duyệt hoặc dùng trình duyệt khác." : "Link bị thiếu hoặc sai. Hãy sao chép lại toàn bộ link ở máy kia.";
 async function syncAsk(text) {
+  const own = /dongbo=([\w-]{8,})/.exec(String(text).replace(/\s+/g, "")); // link đồng bộ riêng của chủ web
+  if (own) { closeReport(); return cloudConnect(own[1]); }
   syncIn = await syncDecode(text);
   const n = seenCount(syncIn.p), cur = seenCount(progress);
   syncModal(`<p class="label" style="margin:0" id="sy-title">Nhập tiến độ vào máy này?</p>
@@ -13993,6 +14005,9 @@ function syncApply(replace) {
   toast(`Đã nhập xong: ${seenCount(progress)} từ đã học.`);
 }
 function syncFromHash() {
+  // link riêng: giữ nguyên phần sau dấu # để dấu trang và biểu tượng ngoài màn hình chính vẫn mang theo khóa
+  const own = /^#dongbo=([\w-]{8,})$/.exec(location.hash);
+  if (own) return void cloudConnect(own[1]);
   if (!/^#sync=/.test(location.hash)) return;
   const h = location.hash;
   try { history.replaceState(null, "", location.pathname + location.search); } catch {}
@@ -14000,7 +14015,9 @@ function syncFromHash() {
 }
 const syncPanel = () => `<div style="display:grid;gap:10px;border-top:1px solid var(--line);padding-top:14px">
       <p class="label" style="margin:0">Học tiếp ở máy khác</p>
-      <p class="counter" style="margin:0">Tiến độ chỉ lưu trong trình duyệt này. Tạo link rồi mở ở máy khác để mang tiến độ sang.</p>
+      ${cloudKey ? `<div class="notice"><span id="cloudMsg" role="status">${esc(cloudText())}</span><span class="row"><button class="btn" type="button" id="cl-now">Đồng bộ ngay</button><button class="btn" type="button" id="cl-off">Ngắt máy này</button></span></div>
+      <p class="counter" style="margin:0">Máy này tự lấy tiến độ mới khi mở trang và tự lưu lên khi bạn học. Link chuyển tiến độ bên dưới là cách dự phòng.</p>`
+      : `<p class="counter" style="margin:0">Tiến độ chỉ lưu trong trình duyệt này. Tạo link rồi mở ở máy khác để mang tiến độ sang.</p>`}
       ${syncBackup ? `<div class="notice"><span>Đã nhập tiến độ từ link.</span><button class="btn" type="button" id="sy-undo">Hoàn tác</button></div>` : ""}
       <div class="row"><button class="btn primary" type="button" id="sy-make">Tạo link chuyển tiến độ</button><button class="btn" type="button" id="sy-paste">Nhập từ link</button></div>
     </div>`;
@@ -14016,6 +14033,160 @@ document.addEventListener("click", (e) => {
   if (t.id === "sy-undo") { const b = syncBackup; syncBackup = null; syncSetAll(b); return toast("Đã trả lại tiến độ cũ của máy này."); }
 });
 window.addEventListener("hashchange", syncFromHash);
+
+/* ---------- TỰ ĐỒNG BỘ QUA GOOGLE SHEET CỦA CHỦ WEB ----------
+   Chỉ bật khi mở link riêng #dongbo=<khóa>; người học khác không bị ảnh hưởng. Dùng chung Apps Script với báo lỗi (REPORT_URL).
+   Mỗi thay đổi được ghi giờ trong "stamps" (giây), kể cả khi xóa, nên gộp hai máy thì lần học MỚI HƠN thắng:
+   từ vừa trả lời sai ở máy này không bị hộp cao cũ ở máy kia ghi đè. Dữ liệu có từ trước khi bật đồng bộ chưa có giờ,
+   hai bên cùng chưa có giờ thì lấy đã biết > hộp cao hơn > hẹn xa hơn.
+   Tên khóa trong stamps: "kettle|n" = tiến độ, "+kettle|n" = từ tự thêm, "*picks" = chủ đề đã chọn. */
+let cloudKey = store.get("cloudKey", "");
+let stamps = store.get("stamps", {});
+let cloud = { rev: null, busy: false, again: false, timer: 0, at: 0, err: "", edits: 0 };
+const nowSec = () => Math.floor(Date.now() / 1000);
+const shotOf = () => { const m = new Map(); for (const k in progress) m.set(k, JSON.stringify(progress[k])); mine.forEach(w => m.set("+" + keyOf(w), JSON.stringify(w))); m.set("*picks", JSON.stringify([...picks].sort())); return m; };
+let shot = shotOf(); // ảnh chụp lần lưu trước, để biết từ nào vừa đổi
+store.changed = () => {
+  const cur = shotOf(); let n = 0;
+  const mark = (k) => { stamps[k] = Math.max(nowSec(), (stamps[k] || 0) + 1); n++; };
+  cur.forEach((v, k) => { if (shot.get(k) !== v) mark(k); });
+  shot.forEach((v, k) => { if (!cur.has(k)) mark(k); });
+  shot = cur;
+  if (!n) return;
+  store.set("stamps", stamps);
+  cloud.edits++;
+  if (cloudKey) { clearTimeout(cloud.timer); cloud.timer = setTimeout(cloudSync, 4000, false); }
+};
+// JSON luôn cùng thứ tự, để so được hai bên có giống nhau không
+function cloudJson() {
+  const by = new Map(), gone = [], st = (k) => (stamps[k] || 0).toString(36);
+  Object.keys(progress).sort().forEach(k => {
+    const s = progress[k]; if (!s || !s.seen) return;
+    const id = [s.box, dayNum(s.due), s.known ? 1 : 0].join();
+    if (!by.has(id)) by.set(id, []);
+    by.get(id).push(k + "\t" + st(k));
+  });
+  const own = new Map(mine.map(w => ["+" + keyOf(w), w]));
+  Object.keys(stamps).sort().forEach(k => { if (k[0] === "+" ? !own.has(k) : k[0] !== "*" && !(progress[k] && progress[k].seen)) gone.push(k + "\t" + st(k)); });
+  return JSON.stringify({ v: 2, p: [...by].map(([id, ks]) => [...id.split(",").map(Number), ks.join("\n")]), x: gone.join("\n"),
+    m: [...own.keys()].sort().map(k => [stamps[k] || 0, own.get(k)]), k: [stamps["*picks"] || 0, [...picks].sort()] });
+}
+function cloudMerge(json) {
+  const d = JSON.parse(json); if (!d || d.v !== 2) throw new Error("data");
+  const rank = (s) => [s.known ? 1 : 0, s.box, s.due];
+  const better = (a, b) => { const x = rank(a), y = rank(b), i = x.findIndex((v, j) => v !== y[j]); return i >= 0 && y[i] > x[i]; };
+  const each = (text, fn) => String(text || "").split("\n").forEach(l => { const [k, t] = l.split("\t"); if (k && k.includes("|")) fn(k, parseInt(t, 36) || 0); });
+  const next = { ...progress }; let list = mine.slice(), n = 0;
+  (d.p || []).forEach(([box, day, known, keys]) => {
+    if (!Number.isInteger(box) || box < 0 || box >= INTERVALS.length || !Number.isInteger(day)) return;
+    each(keys, (k, t) => {
+      const a = next[k], b = { box, due: dayMs(day), seen: true, ...(known ? { known: true } : {}) }, l = stamps[k] || 0;
+      if (t > l || (t === l && (!a || !a.seen || better(a, b)))) { next[k] = b; if (t) stamps[k] = t; n++; }
+    });
+  });
+  cleanMine((d.m || []).map(x => x && x[1])).forEach(w => {
+    const k = "+" + keyOf(w), src = d.m.find(x => x && x[1] && "+" + keyOf(cleanMine([x[1]])[0] || { w: "", pos: "" }) === k), t = Number(src && src[0]) || 0, i = list.findIndex(x => "+" + keyOf(x) === k);
+    if (t > (stamps[k] || 0) || (i < 0 && t === (stamps[k] || 0))) { if (i < 0) list.push(w); else list[i] = w; if (t) stamps[k] = t; n++; }
+  });
+  each(d.x, (k, t) => {
+    if (t <= (stamps[k] || 0)) return;
+    stamps[k] = t; n++;
+    if (k[0] === "+") list = list.filter(w => "+" + keyOf(w) !== k); else delete next[k];
+  });
+  const [pt, pk] = Array.isArray(d.k) ? d.k : [0, []], rp = (Array.isArray(pk) ? pk : []).filter(x => typeof x === "string"), lt = stamps["*picks"] || 0;
+  if (pt > lt) { picks = rp; stamps["*picks"] = pt; n++; }
+  else if (!pt && !lt && rp.some(x => !picks.includes(x))) { picks = [...new Set(picks.concat(rp))]; n++; }
+  if (!n) return false;
+  progress = next; mine = list; shot = shotOf(); // không phải người học vừa sửa ở máy này: giữ giờ của máy kia
+  store.set("progress", progress); store.set("mine", mine); store.set("picks", picks); store.set("stamps", stamps);
+  return true;
+}
+function cloudRefresh() {
+  if (topic === "mine" && !mine.length) { topic = "group:obj"; store.set("topic", topic); }
+  renderDue(); renderChips();
+  if (tab === "progress") { renderProgress(); renderMastered(); }
+  else if (tab === "lookup") renderLookup();
+  else if (tab === "add") renderMine();
+  // chưa học dở thì xếp lại, để từ đã học ở máy kia không hiện lại; đang học dở thì để yên
+  else if (tab === "cards" && idx === 0 && !flipped && !missed.size) startDeck();
+  else if (tab === "review" && !rv) renderReviewSetup();
+}
+const CLOUD_ERR = { key: "Khóa đồng bộ không đúng. Hãy mở lại link riêng của bạn.", old: "Google Sheet chưa được cài phần đồng bộ (cần triển khai phiên bản mới của Apps Script).", data: "Không đọc được dữ liệu đồng bộ. Tiến độ trên máy này vẫn còn nguyên.", net: "Chưa kết nối được Google Sheet. Tiến độ vẫn lưu trên máy này và sẽ tự gửi lại." };
+function cloudText() {
+  if (cloud.err) return CLOUD_ERR[cloud.err] || CLOUD_ERR.net;
+  if (cloud.busy || !cloud.at) return "Đang đồng bộ…";
+  return "Đã đồng bộ lúc " + new Date(cloud.at).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }) + ".";
+}
+function cloudShow() {
+  const dot = document.getElementById("syncDot"), msg = document.getElementById("cloudMsg");
+  dot.hidden = !cloudKey;
+  dot.textContent = cloud.err ? "⚠ chưa đồng bộ" : cloud.busy || !cloud.at ? "đang đồng bộ…" : "✓ đã đồng bộ";
+  if (msg) msg.textContent = cloudText();
+}
+async function cloudCall(body) {
+  const url = REPORT_URL + "?sync=1&key=" + encodeURIComponent(cloudKey) + "&_=" + Date.now();
+  let d;
+  // text/plain để trình duyệt gửi thẳng, không hỏi trước (Apps Script không trả lời OPTIONS)
+  try { d = await (await fetch(body ? REPORT_URL : url, body ? { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body, keepalive: body.length < 60000 } : {})).json(); } catch { throw new Error("net"); }
+  if (!d || d.sync !== 1) throw new Error("old"); // bản Apps Script cũ: tuyệt đối không gửi gì lên, kẻo thành một dòng báo lỗi rác
+  if (d.error) throw new Error(d.error);
+  return d;
+}
+async function cloudSync(pull) {
+  if (!cloudKey || !REPORT_URL) return false;
+  if (cloud.busy) { cloud.again = true; return false; }
+  clearTimeout(cloud.timer); cloud.timer = 0;
+  cloud.busy = true; cloud.err = ""; cloudShow();
+  const key = cloudKey; let edits = cloud.edits;
+  try {
+    // đã biết bản mới nhất trong phiên này thì gửi thẳng; máy khác đã lưu trước thì máy chủ trả bản đó về để gộp
+    let far = cloud.rev === null || pull !== false ? await cloudCall() : { rev: cloud.rev }, theirs = null, tries = 0;
+    for (;;) {
+      if (far.data) { theirs = await unpackCode(far.data); if (key !== cloudKey) return false; if (cloudMerge(theirs)) cloudRefresh(); }
+      cloud.rev = far.rev; edits = cloud.edits;
+      const ours = cloudJson();
+      const n = seenCount(progress);
+      if (ours === theirs || (!far.rev && !n && !mine.length)) break;
+      const res = await cloudCall(JSON.stringify({ sync: "put", key, rev: cloud.rev, count: n, data: await packCode(ours) }));
+      if (!res.conflict) { cloud.rev = res.rev; break; }
+      if (++tries > 4) throw new Error("net");
+      far = res; theirs = null;
+    }
+    cloud.at = Date.now();
+  } catch (e) {
+    cloud.err = CLOUD_ERR[e.message] ? e.message : "data"; cloud.rev = null;
+    if (cloud.err === "net") cloud.timer = setTimeout(cloudSync, 60000);
+  } finally {
+    cloud.busy = false; cloudShow();
+    if (!cloud.err && (cloud.again || cloud.edits !== edits)) cloud.timer = setTimeout(cloudSync, 1000, false);
+    cloud.again = false;
+  }
+  return !cloud.err;
+}
+async function cloudConnect(key) {
+  const first = cloudKey !== key;
+  cloudKey = key; store.set("cloudKey", key); cloud.rev = null; cloudShow();
+  if (tab === "progress") renderProgress();
+  const ok = await cloudSync();
+  if (!ok && cloud.err) toast(CLOUD_ERR[cloud.err]); else if (ok && first) toast(`Đã bật tự đồng bộ: ${seenCount(progress)} từ đã học.`);
+}
+document.addEventListener("click", (e) => {
+  const t = e.target.closest("button"); if (!t) return;
+  if (t.id === "cl-now") return void cloudSync();
+  if (t.id === "cl-off") {
+    if (!t.dataset.sure) { t.dataset.sure = "1"; t.textContent = "Bấm lần nữa để ngắt"; return; }
+    cloudKey = ""; store.set("cloudKey", ""); clearTimeout(cloud.timer); cloud = { ...cloud, rev: null, at: 0, err: "" };
+    if (/^#dongbo=/.test(location.hash)) try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+    cloudShow(); renderProgress(); return toast("Đã ngắt. Tiến độ vẫn còn trên máy này.");
+  }
+});
+// rời trang: gửi ngay phần chưa gửi. Quay lại trang: lấy bản mới từ máy khác
+document.addEventListener("visibilitychange", () => {
+  if (!cloudKey) return;
+  if (document.visibilityState === "hidden") { if (cloud.timer && cloud.rev !== null) cloudSync(false); }
+  else if (Date.now() - cloud.at > 30000) cloudSync();
+});
+window.addEventListener("online", () => { if (cloudKey) cloudSync(); });
 
 /* ---------- sự kiện ---------- */
 document.addEventListener("click", (e) => {
@@ -14080,7 +14251,7 @@ document.addEventListener("click", (e) => {
   if (t.id === "q-skip") return checkTyped(true);
   if (t.id === "q-next") { quiz.knownUndo = null; quiz.i++; return renderQuestion(); }
   if (t.id === "reset") {
-    document.getElementById("resetRow").innerHTML = `<span>Xóa toàn bộ tiến độ? Từ bạn tự thêm vẫn được giữ.</span><button class="btn bad" id="reset-yes">Xóa</button><button class="btn ghost" id="reset-no">Hủy</button>`;
+    document.getElementById("resetRow").innerHTML = `<span>Xóa toàn bộ tiến độ${cloudKey ? " <b>trên mọi máy đang đồng bộ</b>" : ""}? Từ bạn tự thêm vẫn được giữ.</span><button class="btn bad" id="reset-yes">Xóa</button><button class="btn ghost" id="reset-no">Hủy</button>`;
     return;
   }
   if (t.id === "reset-yes") { progress = {}; store.set("progress", progress); renderDue(); renderChips(); renderProgress(); renderMastered(); return toast("Đã xóa tiến độ."); }
@@ -14146,6 +14317,7 @@ if (!topic.startsWith("group:") && topic !== "due" && topic !== "multi" && !allT
 { const g = groupOfTopic(topic); if (g) group = g; }
 renderChips(); renderDue(); setTab(tab);
 syncFromHash();
+if (cloudKey && !/^#dongbo=/.test(location.hash)) cloudSync();
 if (REPORT_URL) reports.filter(r => !r.sent).forEach(sendReport);
 </script>
 
