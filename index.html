@@ -13890,7 +13890,8 @@ function renderMine() {
    Phần sau dấu # không được gửi lên máy chủ nào. Mở link (hoặc dán link/mã) ở máy khác thì trang hỏi trước rồi mới nhập.
    Mã = "1" + base64url(deflate(JSON)), hoặc "0" + base64url(JSON) khi trình duyệt cũ không nén được.
    JSON: { v, p: [[hộp, ngày hẹn, đã biết 0/1, "khóa\nkhóa..."], ...], m: từ tự thêm, k: chủ đề đã chọn, t: chủ đề, g: nhóm } */
-const SYNC_URL = "https://hocta123123-max.github.io/vocab/";
+// trên GitHub Pages dùng đúng địa chỉ đang mở; ở nơi khác (artifact) thì trỏ về trang công khai
+const SYNC_URL = location.hostname.endsWith(".github.io") ? location.origin + location.pathname : "https://hocta123123-max.github.io/Vocab/";
 // ngày hẹn được ghi theo số ngày trên lịch, để không lệch khi hai máy khác múi giờ
 const dayNum = (ms) => { const d = new Date(ms); return Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / DAY); };
 const dayMs = (n) => { const d = new Date(n * DAY); return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()).getTime(); };
