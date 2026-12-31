@@ -13691,6 +13691,7 @@ function renderProgress() {
       <div><p class="label">Đã học</p><span class="score">${seen}</span> <span class="tabular">/ ${words.length} từ</span></div>
       <div><p class="label">Đã thuộc (hộp ${MASTERED_BOX}+ hoặc “đã biết”)</p><span class="score">${mastered}</span></div>
     </div>
+    ${syncPanel()}
     <div style="display:grid;gap:10px">${rows}</div>
     <div class="legend">${BOX_COLORS.map((c, i) => `<span style="--c:${c}">Hộp ${i}${i === 0 ? " (mới / quên)" : ""}${i ? ` · ôn sau ${INTERVALS[i]} ngày` : ""}</span>`).join("")}</div>
     <p class="counter" style="margin:0">Mỗi lần nhớ đúng <b>khi từ đã đến hạn</b>, từ lên một hộp và được ôn lại thưa hơn. Ôn sớm trước hạn thì đúng cũng giữ nguyên hộp. Trả lời sai thì từ về hộp 0. Từ ở hộp 5 vẫn được hẹn ôn lại mỗi 30 ngày (trừ từ bạn bấm “đã biết”).</p>
@@ -13884,6 +13885,137 @@ function renderMine() {
     : `<p class="counter" style="margin:0">Chưa có từ nào. Từ bạn thêm sẽ có chủ đề riêng “Từ của tôi” để học và làm trắc nghiệm.</p>`;
 }
 
+/* ---------- CHUYỂN TIẾN ĐỘ SANG MÁY KHÁC ----------
+   Tab Tiến độ > "Tạo link chuyển tiến độ": nén tiến độ, từ tự thêm và chủ đề đang chọn vào phần #sync=... của link.
+   Phần sau dấu # không được gửi lên máy chủ nào. Mở link (hoặc dán link/mã) ở máy khác thì trang hỏi trước rồi mới nhập.
+   Mã = "1" + base64url(deflate(JSON)), hoặc "0" + base64url(JSON) khi trình duyệt cũ không nén được.
+   JSON: { v, p: [[hộp, ngày hẹn, đã biết 0/1, "khóa\nkhóa..."], ...], m: từ tự thêm, k: chủ đề đã chọn, t: chủ đề, g: nhóm } */
+const SYNC_URL = "https://hocta123123-max.github.io/vocab/";
+// ngày hẹn được ghi theo số ngày trên lịch, để không lệch khi hai máy khác múi giờ
+const dayNum = (ms) => { const d = new Date(ms); return Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / DAY); };
+const dayMs = (n) => { const d = new Date(n * DAY); return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()).getTime(); };
+const seenCount = (p) => allWords().filter(w => (p[keyOf(w)] || {}).seen).length;
+async function pipeBytes(bytes, stream) { return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer()); }
+async function syncEncode() {
+  const by = new Map();
+  Object.keys(progress).sort().forEach(k => {
+    const s = progress[k]; if (!s || !s.seen) return;
+    const id = [s.box, dayNum(s.due), s.known ? 1 : 0].join();
+    if (!by.has(id)) by.set(id, []);
+    by.get(id).push(k);
+  });
+  const data = { v: 1, p: [...by].map(([id, ks]) => [...id.split(",").map(Number), ks.join("\n")]), m: mine, k: picks, t: topic, g: group };
+  let bytes = new TextEncoder().encode(JSON.stringify(data)), kind = "0";
+  if (typeof CompressionStream === "function") { bytes = await pipeBytes(bytes, new CompressionStream("deflate")); kind = "1"; }
+  let bin = ""; bytes.forEach(b => { bin += String.fromCharCode(b); });
+  return kind + btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+async function syncDecode(text) {
+  let code = String(text).replace(/\s+/g, "");
+  const at = code.indexOf("sync="); if (at >= 0) code = code.slice(at + 5);
+  if (!/^[01][\w-]+$/.test(code)) throw new Error("bad");
+  if (code[0] === "1" && typeof DecompressionStream !== "function") throw new Error("old");
+  let bytes = Uint8Array.from(atob(code.slice(1).replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+  if (code[0] === "1") bytes = await pipeBytes(bytes, new DecompressionStream("deflate"));
+  const d = JSON.parse(new TextDecoder().decode(bytes));
+  if (!d || d.v !== 1 || !Array.isArray(d.p)) throw new Error("bad");
+  const p = {}, str = (x) => typeof x === "string" ? x.slice(0, 500) : "";
+  d.p.forEach(([box, day, known, keys]) => {
+    if (!Number.isInteger(box) || box < 0 || box >= INTERVALS.length || !Number.isInteger(day)) return;
+    String(keys).split("\n").forEach(k => { if (k.includes("|")) p[k] = { box, due: dayMs(day), seen: true, ...(known ? { known: true } : {}) }; });
+  });
+  const m = (Array.isArray(d.m) ? d.m : []).filter(w => w && str(w.w) && str(w.vi)).map(w => ({ w: str(w.w), vi: str(w.vi), ipa: str(w.ipa), uk: str(w.uk) || undefined, pos: POS_VI[w.pos] ? w.pos : "phr", ex: str(w.ex) }));
+  return { p, m, k: (Array.isArray(d.k) ? d.k : []).filter(x => typeof x === "string"), t: str(d.t), g: str(d.g) };
+}
+function syncModal(html) {
+  const m = document.getElementById("reportModal");
+  m.innerHTML = `<div class="panel" role="dialog" aria-modal="true" aria-labelledby="sy-title">${html}</div>`;
+  m.hidden = false;
+  (m.querySelector("textarea, button") || m).focus();
+}
+async function syncCreate() {
+  const link = SYNC_URL + "#sync=" + await syncEncode();
+  syncModal(`<p class="label" style="margin:0" id="sy-title">Link chuyển tiến độ (${seenCount(progress)} từ đã học)</p>
+    <textarea id="sy-link" readonly rows="4" style="word-break:break-all">${esc(link)}</textarea>
+    <div class="row"><button class="btn primary" type="button" id="sy-copy">Sao chép link</button><button class="btn ghost" type="button" id="sy-close">Đóng</button></div>
+    <p class="counter" style="margin:0">Gửi link này cho chính bạn (email, ghi chú…) rồi mở ở máy khác bằng trình duyệt bạn hay dùng để học. Link dài ${link.length.toLocaleString("vi-VN")} ký tự; nếu ứng dụng nhắn tin cắt mất một phần, hãy gửi qua email hoặc ghi chú.</p>
+    <p class="counter" style="margin:0">Link giữ tiến độ <b>đúng lúc bạn tạo</b>, không tự cập nhật. Học thêm rồi muốn chuyển tiếp thì tạo link mới. Ai có link đều xem được tiến độ này.</p>`);
+}
+function syncCopy() {
+  const ta = document.getElementById("sy-link");
+  const manual = () => { ta.focus(); ta.select(); let ok = false; try { ok = document.execCommand("copy"); } catch {} toast(ok ? "Đã sao chép link." : "Hãy bấm giữ để sao chép link trong ô."); };
+  if (navigator.clipboard) navigator.clipboard.writeText(ta.value).then(() => toast("Đã sao chép link."), manual); else manual();
+}
+function syncPaste() {
+  syncModal(`<p class="label" style="margin:0" id="sy-title">Nhập tiến độ từ máy khác</p>
+    <label class="field">Dán link chuyển tiến độ vào đây<textarea id="sy-in" rows="4" autocomplete="off" spellcheck="false" placeholder="${SYNC_URL}#sync=…"></textarea></label>
+    <p class="counter" style="margin:0" id="sy-msg" role="alert"></p>
+    <div class="row"><button class="btn primary" type="button" id="sy-read">Tiếp tục</button><button class="btn ghost" type="button" id="sy-close">Hủy</button></div>`);
+}
+let syncIn = null; // dữ liệu đọc từ link, chờ người học đồng ý
+const syncErr = (e) => e.message === "old" ? "Trình duyệt này quá cũ để đọc link. Hãy cập nhật trình duyệt hoặc dùng trình duyệt khác." : "Link bị thiếu hoặc sai. Hãy sao chép lại toàn bộ link ở máy kia.";
+async function syncAsk(text) {
+  syncIn = await syncDecode(text);
+  const n = seenCount(syncIn.p), cur = seenCount(progress);
+  syncModal(`<p class="label" style="margin:0" id="sy-title">Nhập tiến độ vào máy này?</p>
+    <p style="margin:0">Link có <b>${n} từ đã học</b>${syncIn.m.length ? ` và ${syncIn.m.length} từ tự thêm` : ""}. Máy này đang có <b>${cur} từ đã học</b>.</p>
+    <div class="row"><button class="btn primary" type="button" id="sy-merge">${cur ? "Gộp hai bên" : "Nhập tiến độ"}</button>${cur ? `<button class="btn" type="button" id="sy-replace">Thay bằng tiến độ trong link</button>` : ""}<button class="btn ghost" type="button" id="sy-close">Hủy</button></div>
+    ${cur ? `<p class="counter" style="margin:0"><b>Gộp</b>: giữ từ của cả hai bên, từ nào trùng thì lấy hộp cao hơn. <b>Thay</b>: máy này sẽ giống hệt máy tạo link.</p>` : ""}`);
+}
+function syncSetAll(d) {
+  progress = d.progress; mine = d.mine; picks = d.picks; topic = d.topic; group = d.group;
+  Object.entries(d).forEach(([k, v]) => store.set(k, v));
+  if (!(topic === "due" || topic === "multi" || topic === "group:mine" || (topic.startsWith("group:") ? GROUPS.some(g => g.id === topic.slice(6)) : allTopics().some(t => t.id === topic)))) { topic = "group:obj"; store.set("topic", topic); }
+  const g = groupOfTopic(topic); if (g) group = g; else if (!GROUPS.some(x => x.id === group)) group = "obj";
+  store.set("group", group);
+  rv = null; quiz = null; lastKnown = null; // lượt ôn / bài kiểm tra dở dang dùng tiến độ cũ
+  renderDue(); renderChips(); setTab("progress");
+}
+let syncBackup = null; // để hoàn tác ngay sau khi nhập
+function syncApply(replace) {
+  const d = syncIn; if (!d) return;
+  const before = { progress, mine, picks, topic, group }, fresh = !seenCount(progress);
+  const out = replace ? {} : { ...progress };
+  for (const k in d.p) {
+    const a = out[k], b = d.p[k];
+    // đã biết > hộp cao hơn > hẹn ôn xa hơn (ôn gần đây hơn)
+    const rank = (s) => [s.known ? 1 : 0, s.box, s.due];
+    if (!a || !a.seen) { out[k] = b; continue; }
+    const x = rank(a), y = rank(b), i = x.findIndex((v, j) => v !== y[j]);
+    if (i >= 0 && y[i] > x[i]) out[k] = b;
+  }
+  const have = new Set(mine.map(keyOf));
+  const take = replace || fresh;
+  syncSetAll({ progress: out, mine: replace ? d.m : mine.concat(d.m.filter(w => !have.has(keyOf(w)))),
+    picks: replace ? d.k : [...new Set(picks.concat(d.k))], topic: take ? d.t : topic, group: take ? d.g : group });
+  syncIn = null; syncBackup = before; closeReport(); renderProgress();
+  toast(`Đã nhập xong: ${seenCount(progress)} từ đã học.`);
+}
+function syncFromHash() {
+  if (!/^#sync=/.test(location.hash)) return;
+  const h = location.hash;
+  try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+  syncAsk(h).catch(e => { syncPaste(); document.getElementById("sy-msg").textContent = syncErr(e); });
+}
+const syncPanel = () => `<div style="display:grid;gap:10px;border-top:1px solid var(--line);padding-top:14px">
+      <p class="label" style="margin:0">Học tiếp ở máy khác</p>
+      <p class="counter" style="margin:0">Tiến độ chỉ lưu trong trình duyệt này. Tạo link rồi mở ở máy khác để mang tiến độ sang.</p>
+      ${syncBackup ? `<div class="notice"><span>Đã nhập tiến độ từ link.</span><button class="btn" type="button" id="sy-undo">Hoàn tác</button></div>` : ""}
+      <div class="row"><button class="btn primary" type="button" id="sy-make">Tạo link chuyển tiến độ</button><button class="btn" type="button" id="sy-paste">Nhập từ link</button></div>
+    </div>`;
+document.addEventListener("click", (e) => {
+  const t = e.target.closest("button"); if (!t) return;
+  if (t.id === "sy-make") return void syncCreate();
+  if (t.id === "sy-copy") return syncCopy();
+  if (t.id === "sy-paste") return syncPaste();
+  if (t.id === "sy-close") { syncIn = null; return closeReport(); }
+  if (t.id === "sy-read") return void syncAsk(document.getElementById("sy-in").value).catch(err => { const m = document.getElementById("sy-msg"); if (m) m.textContent = syncErr(err); });
+  if (t.id === "sy-merge") return syncApply(false);
+  if (t.id === "sy-replace") return syncApply(true);
+  if (t.id === "sy-undo") { const b = syncBackup; syncBackup = null; syncSetAll(b); return toast("Đã trả lại tiến độ cũ của máy này."); }
+});
+window.addEventListener("hashchange", syncFromHash);
+
 /* ---------- sự kiện ---------- */
 document.addEventListener("click", (e) => {
   const t = e.target.closest("button, .card, #rv-card");
@@ -14012,6 +14144,7 @@ if (topic === "mine" && !mine.length) topic = "group:obj";
 if (!topic.startsWith("group:") && topic !== "due" && topic !== "multi" && !allTopics().some(t => t.id === topic)) topic = "group:obj";
 { const g = groupOfTopic(topic); if (g) group = g; }
 renderChips(); renderDue(); setTab(tab);
+syncFromHash();
 if (REPORT_URL) reports.filter(r => !r.sent).forEach(sendReport);
 </script>
 
