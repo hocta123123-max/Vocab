@@ -312,6 +312,7 @@ ul.review li b { min-width: 0; }
     </div>
     <div id="multiBox" hidden></div>
     <div class="chips posbar" id="posbar"></div>
+    <div class="chips posbar" id="newbar" role="group" aria-label="Lọc theo từ đã học hay chưa"></div>
   </section>
 
   <!-- FLASHCARDS -->
@@ -12444,6 +12445,10 @@ function allTopics() {
 }
 let posFilter = "all"; // luôn bắt đầu với mọi loại từ, để số từ hiển thị là đầy đủ
 const posOk = (w) => posFilter === "all" || w.pos === posFilter;
+// lọc "chưa học" ở Thẻ từ và Danh sách; không áp dụng cho "Cần ôn hôm nay" vì từ cần ôn luôn là từ đã học
+let newOnly = false;
+const newOn = () => newOnly && topic !== "due";
+const newOk = (w) => !newOn() || isNew(w);
 function uniq(list) { const seen = new Set(); return list.filter(w => { const k = keyOf(w); if (seen.has(k)) return false; seen.add(k); return true; }); }
 function allWords() { return uniq(allTopics().flatMap(t => t.words.map(w => ({ ...w, topic: t.name })))); }
 function wordsFor(topicId, ignorePos) {
@@ -12626,6 +12631,13 @@ let deck = [], idx = 0, flipped = false;
 let missed = new Map();   // từ bấm "Chưa nhớ" trong lượt này
 let pending = new Set();  // từ chưa nhớ vẫn đang chờ ôn lại trong lượt
 
+function renderNewBar() {
+  const el = document.getElementById("newbar");
+  el.hidden = !(tab === "cards" || tab === "lookup") || topic === "due";
+  if (el.hidden) return;
+  const list = tab === "lookup" ? lookupWords() : wordsFor(topic);
+  el.innerHTML = [[false, "Tất cả từ", list.length], [true, "Chưa học", list.filter(isNew).length]].map(([on, n, c]) => `<button class="chip" data-new="${on ? 1 : 0}" aria-pressed="${on === newOnly}">${n} <small>${c}</small></button>`).join("");
+}
 function renderDue() {
   const n = allWords().filter(isDue).length;
   document.getElementById("dueCount").textContent = n;
@@ -12671,12 +12683,14 @@ function renderChips() {
   }
   const P = [["all", "Mọi loại từ"], ["n", "Danh từ"], ["v", "Động từ"], ["adj", "Tính từ"]];
   document.getElementById("posbar").innerHTML = (posFilter !== "all" ? `<span class="filter-note">Đang chỉ hiện ${POS_VI[posFilter]}.</span>` : "") + P.map(([k, n]) => `<button class="chip" data-pos="${k}" aria-pressed="${k === posFilter}">${n}</button>`).join("");
+  renderNewBar();
 }
 function setTab(t) {
   tab = t; store.set("tab", t);
   document.querySelectorAll("nav.tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === t));
   ["cards", "review", "quiz", "lookup", "progress", "add", "report"].forEach(id => document.getElementById("tab-" + id).hidden = id !== t);
   document.getElementById("topicBar").hidden = !(t === "cards" || t === "quiz" || t === "lookup" || (t === "review" && !rv));
+  renderNewBar();
   if (t === "cards") startDeck();
   if (t === "quiz") renderQuizSetup();
   if (t === "review") { if (rv) renderReview(); else renderReviewSetup(); }
@@ -12689,7 +12703,7 @@ function setTab(t) {
 /* ---------- FLASHCARD ---------- */
 let lastKnown = null; // từ vừa bấm "đã biết", để hoàn tác
 function startDeck() {
-  const all = wordsFor(topic), words = all.filter(w => !isKnown(w));
+  const all = wordsFor(topic), words = all.filter(w => !isKnown(w) && newOk(w));
   lastKnown = null;
   // từ đến hạn ôn lên trước, rồi xáo trộn
   missed = new Map(); pending = new Set();
@@ -12698,6 +12712,10 @@ function startDeck() {
 }
 function renderCard() {
   const area = document.getElementById("cardArea");
+  if (!deck.length && newOn() && wordsFor(topic).length) {
+    area.innerHTML = `<div class="empty">${duck("party")}<p style="margin:0 0 12px;font-weight:600;color:var(--ink)">Không còn từ chưa học ở đây.</p><div class="row" style="justify-content:center"><button class="btn primary" data-new="0">Xem tất cả từ</button></div></div>`;
+    return;
+  }
   if (!deck.length) {
     const allKnown = topic !== "due" && wordsFor(topic).length > 0;
     area.innerHTML = `<div class="empty">${duck("stack", "sleepy")}${allKnown ? `Bạn đã đánh dấu “đã biết” mọi từ ở đây. Muốn học lại, vào tab <b>Tiến độ</b>, phần “Từ đã thuộc”.` : topic === "due" ? "Hôm nay chưa có từ nào đến lượt ôn. Chọn một chủ đề để học từ mới." : topic === "multi" && !picks.length ? "Hãy bấm chọn một hoặc nhiều chủ đề ở trên." : "Không có từ nào khớp với chủ đề và loại từ đang chọn."}</div>`;
@@ -13205,13 +13223,16 @@ function renderProgress() {
 /* ---------- TRA TỪ ---------- */
 const fold = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d");
 function statusOf(w) { const st = progress[keyOf(w)]; if (!st || !st.seen) return ["new", "Chưa học"]; if (st.known) return ["known", "Đã biết"]; if (st.box >= MASTERED_BOX) return ["done", "Đã thuộc"]; return ["learn", "Đang học"]; }
+function lookupWords() {
+  const q = fold(document.getElementById("q").value.trim());
+  return q ? allWords().filter(w => posOk(w) && (fold(w.w).includes(q) || fold(w.vi).includes(q))) : wordsFor(topic);
+}
 function renderLookup() {
   const q = fold(document.getElementById("q").value.trim());
-  let list;
-  if (q) list = allWords().filter(w => posOk(w) && (fold(w.w).includes(q) || fold(w.vi).includes(q)));
-  else list = wordsFor(topic === "due" ? "due" : topic);
+  const found = lookupWords(), list = found.filter(newOk), nw = newOn() ? " chưa học" : "";
+  renderNewBar();
   const gName = topic === "due" ? "Cần ôn hôm nay" : topic === "multi" ? "các chủ đề đã chọn" : topic.startsWith("group:") ? "cả nhóm" : "chủ đề này";
-  document.getElementById("lookupInfo").textContent = q ? `${list.length} kết quả trong toàn bộ ${allWords().length} từ` : `${list.length} từ trong ${gName}. Bấm 🔊 để nghe.`;
+  document.getElementById("lookupInfo").textContent = q ? `${list.length} kết quả${nw} trong toàn bộ ${allWords().length} từ` : `${list.length} từ${nw} trong ${gName}. Bấm 🔊 để nghe.`;
   let last = null;
   document.getElementById("lookupList").innerHTML = list.map(w => {
     const head = !q && w.topic !== last ? `<h3 class="lk-head">${esc(last = w.topic)}</h3>` : "";
@@ -13221,7 +13242,7 @@ function renderLookup() {
       <div class="lk-en">${picHtml(w, "pic-sm")}<b>${esc(w.w)}</b> <span class="pos">${POS_VI[w.pos] || esc(w.pos)}</span>${ipaHtml(w, "", "div")}</div>
       <div class="lk-vi">${esc(w.vi)}${w.forms ? `<div class="counter">quá khứ: ${esc(w.forms)}</div>` : ""}${w.alt ? `<div class="counter">tên khác: ${w.alt.map(esc).join(", ")}</div>` : ""}${w.spell ? `<div class="counter">cũng viết: ${w.spell.map(esc).join(", ")}</div>` : ""}${w.note || w.ex || w.coll || w.fnote ? `<details class="lk-note"><summary>Cách dùng, ví dụ</summary>${w.fnote ? `<div><b>Số ít, số nhiều:</b> ${esc(w.fnote)}</div>` : ""}${w.coll ? `<div><b>Đi với:</b> ${esc(w.coll)}</div>` : ""}${w.note ? `<div>${esc(w.note)}</div>` : ""}${w.ex ? `<div><i>${highlight(w.ex, w.w)}</i></div>` : ""}</details>` : ""}${q ? `<div class="counter">${esc(w.topic)}</div>` : ""}</div>
       <span class="lk-act"><span class="st st-${cls}" title="${label}">${label}</span>${cls === "done" || cls === "known" ? `<button class="mini" data-relearn="${esc(keyOf(w))}">↺ Học lại</button>` : `<button class="mini" data-know="${esc(keyOf(w))}">✓ Đã biết</button>`}<button class="mini" data-report="${esc(keyOf(w))}" data-tid="${esc(w.tid || "")}" aria-label="Báo lỗi ${esc(w.w)}">⚑ Báo lỗi</button></span></div>`;
-  }).join("") || `<p class="counter">Không tìm thấy. Bạn có thể tự thêm ở tab “Thêm từ”.</p>`;
+  }).join("") || (found.length ? `<p class="counter">Không còn từ chưa học ở đây. Bấm “Tất cả từ” để xem lại các từ đã học.</p>` : "") || `<p class="counter">Không tìm thấy. Bạn có thể tự thêm ở tab “Thêm từ”.</p>`;
 }
 
 /* ---------- TỪ ĐÃ THUỘC + HỌC LẠI ---------- */
@@ -13399,6 +13420,7 @@ document.addEventListener("click", (e) => {
   if (t.dataset.group && topic === "multi") { group = t.dataset.group; store.set("group", group); return renderChips(); }
   if (t.dataset.group) { group = t.dataset.group; store.set("group", group); topic = "group:" + group; store.set("topic", topic); renderChips(); return refreshTab(); }
   if (t.dataset.pos) { posFilter = t.dataset.pos; renderChips(); return refreshTab(); }
+  if (t.dataset.new) { newOnly = t.dataset.new === "1"; renderNewBar(); return refreshTab(); }
   if (t.dataset.topic) { topic = t.dataset.topic; store.set("topic", topic); renderChips(); return refreshTab(); }
   if (t.id === "card") return flip();
   if (t.id === "known") return knowCard();
